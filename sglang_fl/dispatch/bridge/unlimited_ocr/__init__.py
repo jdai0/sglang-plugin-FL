@@ -9,9 +9,14 @@ def register():
 
 def register_f3():
     """Install the qualified OCR custom routes after the F2 ATen routes."""
-    from .. import unlimited_ocr_gateup
+    from .. import (
+        unlimited_ocr_gateup, unlimited_ocr_sam_relpos,
+        unlimited_ocr_topk_native, unlimited_ocr_req_to_token,
+    )
 
-    unlimited_ocr_gateup.register()
+    for bridge in (unlimited_ocr_gateup, unlimited_ocr_sam_relpos,
+                   unlimited_ocr_topk_native, unlimited_ocr_req_to_token):
+        bridge.register()
 
     import os
 
