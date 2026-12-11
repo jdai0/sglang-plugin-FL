@@ -2,8 +2,11 @@
 
 from contextvars import ContextVar
 from functools import partial
+from hashlib import sha256
+from inspect import getsourcefile
 import logging
 import os
+from pathlib import Path
 
 import torch
 
@@ -18,6 +21,21 @@ LOG = logging.getLogger(__name__)
 KEY = "PrivateUse1"
 _library = None
 _inside_candidate = ContextVar("sglang_fl_ocr_inside_candidate", default=False)
+
+
+def matches_visual_outer_add(left, right, alpha):
+    return (
+        isinstance(left, torch.Tensor) and isinstance(right, torch.Tensor)
+        and left.device.type == "musa" and right.device == left.device
+        and left.dtype == right.dtype == torch.bfloat16
+        and left.ndim == right.ndim == 5
+        and type(alpha) in (int, float) and alpha == 1
+        and left.shape[1:] == (12, 196, 14, 1)
+        and right.shape[1:] == (12, 196, 1, 14)
+        and left.size(0) == right.size(0)
+        and left.is_contiguous() and right.is_contiguous()
+        and 0 < left.numel() * right.size(4) <= 2**31 - 1024
+    )
 
 
 def compile_argument(example):
@@ -72,7 +90,7 @@ def signature(value):
 
 def generic_allowed(schema, values):
     target = values[0]
-    if schema == "add_.Tensor":
+    if schema in ("add.Tensor", "add_.Tensor"):
         other = values[1]
         if not isinstance(other, torch.Tensor):
             return (schema == "add_.Tensor" and type(other) is int
@@ -98,10 +116,11 @@ def generic_allowed(schema, values):
     return True
 
 
-def make_dispatch(schema, cases, original, gems, is_capturing, diagnostic=False):
+def make_dispatch(schema, cases, original, gems, outer_add, is_capturing, diagnostic=False):
     arguments = arguments_of(schema)
     positional = sum(not arg.kwarg_only for arg in arguments)
     native_binary = {
+        "add.Tensor": torch.add,
         "add_.Tensor": torch.add,
         "mul.Tensor": torch.mul,
     }.get(schema)
@@ -122,6 +141,11 @@ def make_dispatch(schema, cases, original, gems, is_capturing, diagnostic=False)
             if diagnostic and label not in seen:
                 seen.add(label)
                 LOG.info("OCR F2 ATen %s hit %s", schema, label)
+                if implementation.__module__ == (
+                    "flaggems_sglang.runtime.backend._mthreads.ops.unlimited_ocr"
+                ):
+                    LOG.info("FlagGems MUSA OCR specialization hit %s", schema)
+            return result
         finally:
             _inside_candidate.reset(token)
 
@@ -130,6 +154,8 @@ def make_dispatch(schema, cases, original, gems, is_capturing, diagnostic=False)
         target = values[0]
         if not _inside_candidate.get():
             if isinstance(target, torch.Tensor) and target.device.type == "musa":
+                if outer_add and matches_visual_outer_add(*values) and not is_capturing():
+                    return run_candidate("visual_outer_add", outer_add, values)
                 if checks and generic_allowed(schema, values):
                     for case, predicates in checks:
                         if all(check(value, target.device) for check, value in zip(predicates, values)):
@@ -155,14 +181,38 @@ def make_dispatch(schema, cases, original, gems, is_capturing, diagnostic=False)
     return select
 
 
-def install_dispatchers(library, routes, gems_module, is_capturing, diagnostic):
+def flaggems_sglang_specializations(routes, diagnostic):
+    import flaggems_sglang
+
+    provider_module = "flaggems_sglang.runtime.backend._mthreads.ops.unlimited_ocr"
+    names = {
+        "add.Tensor": "ocr_visual_outer_add",
+        "_upsample_bicubic2d_aa": "ocr_clip_bicubic",
+        "argmax": "ocr_prefill_argmax",
+    }
+    implementations = {}
+    for schema, name in names.items():
+        if schema not in routes:
+            continue
+        function = flaggems_sglang.get_op(name)
+        if function is None or function.__module__ != provider_module:
+            raise RuntimeError(f"FlagGems-sglang MUSA provider is missing for {schema}")
+        if diagnostic:
+            source = Path(getsourcefile(function))
+            digest = sha256(source.read_bytes()).hexdigest()
+            LOG.info("FlagGems-sglang OCR registry %s %s %s", schema, function.__module__, digest)
+        implementations[schema] = function
+    return implementations
+
+
+def install_dispatchers(library, routes, gems_module, specializations, is_capturing, diagnostic):
     # Save every original before overriding any PrivateUse1 entry.
     originals = {schema: torch.library.get_kernel(f"aten::{schema}", KEY) for schema in routes}
     adapters = {
         schema: make_dispatch(
             schema, cases, originals[schema],
-            getattr(gems_module, ROUTES[schema].implementation) if cases else None,
-            is_capturing, diagnostic,
+            (specializations.get(schema) or getattr(gems_module, ROUTES[schema].implementation)) if cases else None,
+            specializations.get("add.Tensor") if schema == "add.Tensor" else None, is_capturing, diagnostic,
         )
         for schema, cases in routes.items()
     }
@@ -186,9 +236,10 @@ def register():
         from torch_musa.musa_graph import is_current_stream_capturing
 
         diagnostic = os.getenv(DIAGNOSTIC_ENV) == "1"
+        specializations = flaggems_sglang_specializations(routes, diagnostic)
         library = torch.library.Library("aten", "IMPL")
         try:
-            install_dispatchers(library, routes, flag_gems,
+            install_dispatchers(library, routes, flag_gems, specializations,
                                 is_current_stream_capturing, diagnostic)
             if routes.keys() & CALLSITE_REQUIRED:
                 from .kv_sites import register_hooks

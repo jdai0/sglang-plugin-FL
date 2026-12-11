@@ -24,11 +24,14 @@ class Route:
 
 
 ROUTES = {route.schema: route for route in (
+    Route("OP007", "vision", "_upsample_bicubic2d_aa", "_upsample_bicubic2d_aa"),
+    Route("OP008", "vision", "add.Tensor", "add"),
     Route("OP009", "vision", "add_.Tensor", "add_"),
     Route("OP027", "vision", "gelu", "gelu"),
     Route("OP037", "vision", "mul.Tensor", "mul"),
     Route("OP042", "vision", "sigmoid", "sigmoid"),
     Route("OP046", "vision", "upsample_linear1d", "upsample_linear1d"),
+    Route("OP013", "sampling", "argmax", "argmax"),
     Route("OP010", "gemm", "addmm", "addmm"),
     Route("OP015", "gemm", "bmm", "bmm"),
     Route("OP036", "gemm", "mm", "mm"),
@@ -71,4 +74,6 @@ def selected_cases(groups):
     for case in F2_CASES:
         if ROUTES[case.schema].group in groups:
             selected.setdefault(case.schema, []).append(case)
+    # The base F2 profile includes the separately guarded visual add.
+    selected.setdefault("add.Tensor", [])
     return selected

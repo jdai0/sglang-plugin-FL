@@ -7,10 +7,14 @@ import flag_gems
 import torch
 from torch_musa.musa_graph import is_current_stream_capturing
 
+from flaggems_sglang.ops.ocr_aten_003_006 import swiglu_decode
+
+
 LOG = logging.getLogger(__name__)
 DIAGNOSTIC = os.getenv("SGLANG_FL_OCR_ATEN_DIAGNOSTIC") == "1"
 KEY = "PrivateUse1"
 VISION_SDPA = "torch.nn.functional.scaled_dot_product_attention"
+SWIGLU_WIDTHS = {3584, 13696}
 # KV page reclamation may combine the slots of every request in a batch.
 UNIQUE_LIMITS = {torch.int32: 1_048_576, torch.int64: 8192}
 VISION_LAYOUTS = {
@@ -30,6 +34,17 @@ def dispatch(operator, provider, *args, **kwargs):
         LOG.info("OCR FlagGems group hit %s", operator)
         _reported.add(operator)
     return output
+
+
+def swiglu_route(native):
+    def run(keys, input):
+        if (input.device.type == "musa" and input.dtype == torch.bfloat16
+                and input.ndim == 2 and 1 <= input.shape[0] <= 128 and input.shape[1] in SWIGLU_WIDTHS
+                and input.is_contiguous() and not torch.is_grad_enabled()):
+            return dispatch("OP003", swiglu_decode, input)
+        return native.call_boxed(keys, input)
+
+    return run
 
 
 def around_vision_sdpa(native, query, key, value, *args, **kwargs):
@@ -66,11 +81,14 @@ def unique_route(native):
 def register():
     global _library
     selected = set(filter(None, os.getenv("SGLANG_FL_OCR_003_006", "").split(",")))
-    if selected - {"005", "006"}:
+    if selected - {"003", "005", "006"}:
         raise ValueError(f"Unsupported Unlimited-OCR operator selection {selected}")
     if _library is None:
         library = torch.library.Library("aten", "IMPL")
         try:
+            if "003" in selected:
+                native = torch.library.get_kernel("aten::_fused_swiglu_forward", KEY)
+                library.impl("_fused_swiglu_forward", swiglu_route(native), KEY, with_keyset=True)
             if "006" in selected:
                 native = torch.library.get_kernel("aten::_unique2", KEY)
                 library.impl("_unique2", unique_route(native), KEY, with_keyset=True)

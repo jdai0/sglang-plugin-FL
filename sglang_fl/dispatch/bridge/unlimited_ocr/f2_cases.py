@@ -21,6 +21,9 @@ CLIP_MLP = bf16(1, 257, 4096)
 DECODE_ROWS = i64(128)
 
 F2_CASES = (
+    Case("clip_bicubic", "_upsample_bicubic2d_aa", "eager", [
+        contiguous("float32", 1, 1024, 16, 16), [10, 10], False, None, None,
+    ]),
     Case("decode_increment", "add_.Tensor", "eager", [DECODE_ROWS, 1, 1]),
     Case("decode_increment_tensor", "add_.Tensor", "eager", [DECODE_ROWS, i64(), 1]),
     Case("sam_gelu_global", "gelu", "eager", [bf16(1, 64, 64, 3072), "none"]),
@@ -29,6 +32,7 @@ F2_CASES = (
     Case("sam_relpos_interpolate", "upsample_linear1d", "eager", [
         tensor("bfloat16", [1, 64, 127], [8128, 1, 64]), [79], False, None,
     ]),
+    Case("prefill_argmax", "argmax", "eager", [contiguous("float32", 3, 129280), -1, False]),
     Case("vision_projection", "addmm", "eager", [
         bf16(1280), bf16(256, 2048), tensor("bfloat16", [2048, 1280], [1, 2048]), 1, 1,
     ]),
