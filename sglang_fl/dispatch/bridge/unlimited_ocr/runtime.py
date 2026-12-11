@@ -97,7 +97,14 @@ def generic_allowed(schema, values):
                     and target.dtype == torch.int64 and target.is_contiguous())
         if target.ndim == 5 or (target.ndim == other.ndim == 4 and target.stride() != other.stride()):
             return False
+    if schema == "where.self" and any(
+        isinstance(value, torch.Tensor) and value.ndim and value.size(-1) == 129280 for value in values
+    ):
+        return False
     if schema == "mul.Tensor" and tuple(target.shape) == (16, 101, 4096):
+        return False
+    if schema == "sub.Tensor" and target.dtype.is_floating_point:
+        # Keep the regressed floating-point Prefill path on TorchMUSA.
         return False
     if schema == "index_select" and (target.ndim != 2 or values[1] not in (0, -2)):
         # The N10 prefix packer selects from rank-1 locations and rank-4 K/V pages.
@@ -107,7 +114,7 @@ def generic_allowed(schema, values):
         for index in values[1]
     ):
         return False
-    if schema == "add_.Tensor":
+    if schema in ("add_.Tensor", "masked_fill_.Scalar"):
         return target.is_contiguous() and not torch._C._is_alias_of(target, values[1])
     if schema in CALLSITE_REQUIRED:
         from .kv_sites import verified_write
@@ -123,6 +130,7 @@ def make_dispatch(schema, cases, original, gems, outer_add, is_capturing, diagno
         "add.Tensor": torch.add,
         "add_.Tensor": torch.add,
         "mul.Tensor": torch.mul,
+        "sub.Tensor": torch.sub,
     }.get(schema)
     checks = []
     for case in cases:

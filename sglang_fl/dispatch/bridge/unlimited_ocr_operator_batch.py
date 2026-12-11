@@ -47,3 +47,8 @@ def register():
     for op in sorted(ACTIVE):
         target, function = routes[op]
         HookRegistry.register(target, function, HookType.AROUND)
+
+    if os.getenv("SGLANG_FL_OCR_OP039") == "1":
+        from .unlimited_ocr_image_spans import register as register_image_spans
+
+        register_image_spans()

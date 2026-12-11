@@ -29,6 +29,7 @@ F2_CASES = (
     Case("sam_gelu_global", "gelu", "eager", [bf16(1, 64, 64, 3072), "none"]),
     Case("clip_mul_global", "mul.Tensor", "eager", [CLIP_MLP, CLIP_MLP]),
     Case("clip_sigmoid_global", "sigmoid", "eager", [CLIP_MLP]),
+    Case("rswa_sub_lengths", "sub.Tensor", "eager", [i64(128, 1), i64(128, 1), 1]),
     Case("sam_relpos_interpolate", "upsample_linear1d", "eager", [
         tensor("bfloat16", [1, 64, 127], [8128, 1, 64]), [79], False, None,
     ]),
